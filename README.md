@@ -15,6 +15,7 @@ in the browser; no Google Sheets or external services.
 |---|---|---|---|---|---|
 | 📈 **Stock ROI** | 1.1.0 | All Torn stocks ranked by profitability: dividend ROI, cost and ROI of your next benefit block, portfolio P/L. | Limited | on | [docs/modules/stock-roi.md](docs/modules/stock-roi.md) |
 | ⛓ **Chain Alarm** | 1.1.0 | Rings and notifies when your faction's chain timer drops below a threshold. API only, works in background tabs, one tab monitors for all. | Minimal | off | [docs/modules/chain-alarm.md](docs/modules/chain-alarm.md) |
+| 🕵️ **Crime Value** | 1.0.0 | Your real $ value per nerve for every crime, calculated from your own Torn log, plus badges on the crimes page. | Full | off | [docs/modules/crime-value.md](docs/modules/crime-value.md) |
 <!-- modules:end -->
 
 New modules are added over time – updating the hub delivers them automatically (new modules
@@ -36,7 +37,8 @@ Updates are picked up automatically through `@updateURL`.
 
 ## API key & safety
 
-- Create a key under **Torn → Settings → API Keys**. A **Limited Access** key covers every module;
+- Create a key under **Torn → Settings → API Keys**. A **Limited Access** key covers every module
+  except Crime Value, which reads your log and needs **Full Access**;
   the table above lists the minimum level each module needs.
 - One key is shared by all modules. It is stored only in your browser (userscript storage) and is
   only ever sent to `api.torn.com`. In Torn PDA the key is filled in automatically.

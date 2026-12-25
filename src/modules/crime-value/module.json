@@ -1,0 +1,13 @@
+{
+  "id": "crime-value",
+  "name": "Crime Value",
+  "icon": "🕵️",
+  "version": "1.0.0",
+  "description": "Your real $ value per nerve for every crime, calculated from your own Torn log, plus badges on the crimes page.",
+  "defaultEnabled": false,
+  "apiComment": "CrimeValue",
+  "apiAccess": "Full",
+  "order": 30,
+  "files": ["logic.js", "module.js"],
+  "docs": "docs/modules/crime-value.md"
+}

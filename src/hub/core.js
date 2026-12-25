@@ -438,7 +438,7 @@ const Hub = (() => {
             ? '<div class="muted">Provided automatically by Torn PDA.</div>'
             : `<div class="key"><input type="password" data-k="apikey" autocomplete="off" placeholder="16-character key" value="${esc(key)}">
                <button data-a="savekey">Save</button></div>`}
-          <small>${esc(keyMsg) || 'One key for all modules. A <b>Limited Access</b> key covers every module. Stored locally in your browser and only sent to api.torn.com.'}</small>
+          <small>${esc(keyMsg) || 'One key for all modules. A <b>Limited Access</b> key covers most modules, <b>Full Access</b> covers all (see each module). Stored locally in your browser and only sent to api.torn.com.'}</small>
         </section>
         <section>
           <h3>Modules</h3>

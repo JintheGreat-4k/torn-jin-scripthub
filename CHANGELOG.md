@@ -3,6 +3,11 @@
 Releases of the installable hub (`dist/torn-jin-scripthub.user.js`). Module-level changes are
 listed in each module's doc page under `docs/modules/`.
 
+## 1.1.0
+
+- New module 🕵️ **Crime Value** 1.0.0 – your real $ value per nerve for every crime, calculated from
+  your own log (off by default, needs a Full Access key).
+
 ## 1.0.0
 
 - New: **Torn Jin Scripthub** – a single userscript that bundles all tools as modules that can be

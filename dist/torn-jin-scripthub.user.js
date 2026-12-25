@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Jin Scripthub
 // @namespace    https://github.com/JintheGreat-4k/torn-jin-scripthub
-// @version      1.0.0
+// @version      1.1.0
 // @description  One userscript, many Torn tools: switch individual modules (Stock ROI, Chain Alarm, ...) on and off from a single hub. Uses the official Torn API only.
 // @author       JintheGreat-4k
 // @match        https://www.torn.com/*
@@ -25,11 +25,11 @@
 // ==/UserScript==
 
 // GENERATED FILE – do not edit. Edit the sources in src/ and run `npm run build`.
-// Modules: stock-roi@1.1.0, chain-alarm@1.1.0
+// Modules: stock-roi@1.1.0, chain-alarm@1.1.0, crime-value@1.0.0
 
 (function () {
   'use strict';
-  const HUB_META = {"name":"Torn Jin Scripthub","version":"1.0.0","repo":"JintheGreat-4k/torn-jin-scripthub"};
+  const HUB_META = {"name":"Torn Jin Scripthub","version":"1.1.0","repo":"JintheGreat-4k/torn-jin-scripthub"};
 
 // ===== src/hub/core.js =====
 // Hub core: storage, Torn API access, module registry/lifecycle and the hub UI.
@@ -472,7 +472,7 @@ const Hub = (() => {
             ? '<div class="muted">Provided automatically by Torn PDA.</div>'
             : `<div class="key"><input type="password" data-k="apikey" autocomplete="off" placeholder="16-character key" value="${esc(key)}">
                <button data-a="savekey">Save</button></div>`}
-          <small>${esc(keyMsg) || 'One key for all modules. A <b>Limited Access</b> key covers every module. Stored locally in your browser and only sent to api.torn.com.'}</small>
+          <small>${esc(keyMsg) || 'One key for all modules. A <b>Limited Access</b> key covers most modules, <b>Full Access</b> covers all (see each module). Stored locally in your browser and only sent to api.torn.com.'}</small>
         </section>
         <section>
           <h3>Modules</h3>
@@ -1497,6 +1497,508 @@ MODULE.start = (ctx) => {
   tick();
 };
 })(Hub.define({"id":"chain-alarm","name":"Chain Alarm","icon":"⛓","version":"1.1.0","description":"Rings and notifies when your faction's chain timer drops below a threshold. API only, works in background tabs, one tab monitors for all.","defaultEnabled":false,"apiComment":"ChainAlarm","apiAccess":"Minimal","include":[],"docsUrl":"https://github.com/JintheGreat-4k/torn-jin-scripthub/blob/main/docs/modules/chain-alarm.md"}));
+
+// ===== module: crime-value (src/modules/crime-value) =====
+(function (MODULE) {
+// --- logic.js ---
+// Crime Value – pure logic (no DOM, no ctx): log parsing, aggregation, log paging, formatting.
+
+const PAGE_SIZE = 100;
+const DAY = 86400;
+const OTHER = 'Other';
+
+// Order matters: the first match wins ("counterfeit DVDs" is Bootlegging, not Forgery).
+// The API does not say which crime a log entry belongs to, only a phrase such as
+// "shoplifting from the Jewelry Store". Unknown phrases end up in "Other" and can be assigned in the UI.
+const CRIME_PATTERNS = [
+  ['Card Skimming', /skimm|card details/i],
+  ['Bootlegging', /\bdvds?\b|bootleg|online store/i],
+  ['Shoplifting', /shoplift/i],
+  ['Pickpocketing', /pickpocket/i],
+  ['Burglary', /burgl/i],
+  ['Graffiti', /graffiti|spray/i],
+  ['Hustling', /hustl|\bshill/i],
+  ['Arson', /arson|\bignit|setting fire|\btorching/i],
+  ['Disposal', /\bdispos|abandoning|\bburying|dissolving/i],
+  ['Cracking', /\bcracking|brute.?forc/i],
+  ['Forgery', /\bforg(e|ing)|counterfeit/i],
+  ['Scamming', /scam|spam|phish/i],
+  ['Search for Cash', /\bsearch/i],
+];
+const CRIMES = ['Search for Cash', 'Bootlegging', 'Graffiti', 'Shoplifting', 'Pickpocketing', 'Card Skimming',
+  'Burglary', 'Hustling', 'Disposal', 'Cracking', 'Forgery', 'Scamming', 'Arson'];
+
+function crimeOf(action, overrides) {
+  if (overrides && Object.prototype.hasOwnProperty.call(overrides, action)) return overrides[action];
+  const hit = CRIME_PATTERNS.find(([, re]) => re.test(action));
+  return hit ? hit[0] : OTHER;
+}
+
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+
+// Item payloads look like {"819": 2}; lists of {id, qty|quantity|amount} are accepted as well.
+function parseItems(v) {
+  const out = {};
+  const add = (id, q) => { if (id != null && num(q)) out[id] = (out[id] || 0) + num(q); };
+  if (Array.isArray(v)) v.forEach((i) => i && add(i.id, i.qty ?? i.quantity ?? i.amount ?? 1));
+  else if (v && typeof v === 'object') Object.entries(v).forEach(([id, q]) => add(id, q));
+  return out;
+}
+
+// API log entry -> normalized crime event, or null if it is not a crime attempt / crime income.
+function parseEntry(entry) {
+  const d = (entry && entry.data) || {};
+  const title = String((entry && entry.details && entry.details.title) || '');
+  const hasNerve = d.nerve != null && Number.isFinite(Number(d.nerve));
+  if (!d.crime_action && !(hasNerve && num(d.nerve) > 0)) return null;
+  const outcome = /critical/i.test(title) ? 'crit' : /fail/i.test(title) ? 'fail' : /success/i.test(title) ? 'ok' : null;
+  return {
+    ts: entry.timestamp,
+    action: String(d.crime_action || title).trim(),
+    outcome,
+    nerve: hasNerve ? num(d.nerve) : null,
+    gained: num(d.money_gained),
+    lost: num(d.money_lost),
+    itemsGained: parseItems(d.items_gained),
+    itemsLost: parseItems(d.items_lost),
+  };
+}
+
+const emptyRow = () => ({ ok: 0, fail: 0, crit: 0, nerve: 0, noNerve: 0, gained: 0, lost: 0, ig: {}, il: {} });
+const addItems = (to, from) => Object.entries(from).forEach(([id, q]) => { to[id] = (to[id] || 0) + q; });
+
+// Sync state. Totals are kept per UTC day (= Torn day) and action, so item values can always be
+// recalculated with current prices. Everything between `oldest` and `newest` is complete.
+const emptyState = (fingerprint) => ({
+  v: 1, fingerprint, newest: null, newestIds: [], oldest: null, cursor: null, lastIds: [], done: false, days: {},
+});
+
+function addEntry(state, entry) {
+  const e = parseEntry(entry);
+  if (!e) return;
+  const day = Math.floor(e.ts / DAY);
+  const actions = state.days[day] || (state.days[day] = {});
+  const row = actions[e.action] || (actions[e.action] = emptyRow());
+  if (e.outcome) row[e.outcome]++;
+  if (e.nerve == null) row.noNerve++; else row.nerve += e.nerve;
+  row.gained += e.gained;
+  row.lost += e.lost;
+  addItems(row.ig, e.itemsGained);
+  addItems(row.il, e.itemsLost);
+}
+
+function markNewest(state, entries) {
+  const max = entries.reduce((m, e) => Math.max(m, e.timestamp), state.newest || 0);
+  const ids = entries.filter((e) => e.timestamp === max).map((e) => e.id);
+  state.newestIds = max === state.newest ? state.newestIds.concat(ids) : ids;
+  state.newest = max;
+}
+
+// First timestamp of a range of `days` Torn days including today; 0 = everything.
+const rangeStart = (days, nowSec) => (days ? (Math.floor(nowSec / DAY) - days + 1) * DAY : 0);
+
+// Brings `state` up to date: first everything newer than the last sync, then backwards until `target`.
+// fetchPage({ from, to, nanostamp }) -> { log, nanostamp }, newest entry first.
+// commit(state) is only called with a consistent state, so an aborted sync resumes without gaps/duplicates.
+async function syncLog(state, target, { fetchPage, commit, alive = () => true }) {
+  if (state.newest != null) {
+    const seen = new Set(state.newestIds);
+    const fresh = [];
+    let q = { from: state.newest };
+    for (;;) {
+      const page = await fetchPage(q);
+      if (!alive()) return state;
+      const news = page.log.filter((e) => e.timestamp >= state.newest && !seen.has(e.id));
+      news.forEach((e) => { seen.add(e.id); fresh.push(e); });
+      if (!news.length || page.log.length < PAGE_SIZE) break;
+      q = page.nanostamp ? { from: state.newest, nanostamp: page.nanostamp }
+        : { from: state.newest, to: page.log[page.log.length - 1].timestamp };
+    }
+    if (fresh.length) {
+      fresh.forEach((e) => addEntry(state, e));
+      markNewest(state, fresh);
+      commit(state);
+    }
+  }
+  while (!state.done && (state.oldest == null || state.oldest >= target)) {
+    const page = await fetchPage(state.cursor ? { nanostamp: state.cursor } : state.oldest != null ? { to: state.oldest } : {});
+    if (!alive()) return state;
+    const seen = new Set(state.lastIds);
+    const news = page.log.filter((e) => !seen.has(e.id));
+    if (!news.length) {
+      state.done = true;
+    } else {
+      news.forEach((e) => addEntry(state, e));
+      if (state.newest == null) markNewest(state, news);
+      state.oldest = news.reduce((m, e) => Math.min(m, e.timestamp), Infinity);
+      state.lastIds = page.log.map((e) => e.id);
+      state.cursor = page.nanostamp || null;
+    }
+    commit(state);
+  }
+  return state;
+}
+
+// Per-crime rows (with their actions) for all days >= fromTs. prices: { itemId: [name, value] }.
+function summarize(state, fromTs, prices, overrides) {
+  const actions = new Map();
+  for (const [day, rows] of Object.entries(state.days)) {
+    if (day * DAY < fromTs) continue;
+    for (const [name, r] of Object.entries(rows)) {
+      if (!actions.has(name)) actions.set(name, emptyRow());
+      const sum = actions.get(name);
+      for (const k of ['ok', 'fail', 'crit', 'nerve', 'noNerve', 'gained', 'lost']) sum[k] += r[k];
+      addItems(sum.ig, r.ig);
+      addItems(sum.il, r.il);
+    }
+  }
+  const crimes = new Map();
+  for (const [name, r] of actions) {
+    const crime = crimeOf(name, overrides);
+    if (!crimes.has(crime)) crimes.set(crime, { raw: emptyRow(), actions: [] });
+    const c = crimes.get(crime);
+    for (const k of ['ok', 'fail', 'crit', 'nerve', 'noNerve', 'gained', 'lost']) c.raw[k] += r[k];
+    addItems(c.raw.ig, r.ig);
+    addItems(c.raw.il, r.il);
+    c.actions.push(finishRow(name, r, prices));
+  }
+  return [...crimes].map(([name, c]) => ({ ...finishRow(name, c.raw, prices), actions: c.actions }));
+}
+
+function finishRow(name, r, prices) {
+  const unpriced = [];
+  const worth = (items) => Object.entries(items).reduce((a, [id, q]) => {
+    const p = prices[id];
+    if (!p || !p[1]) { unpriced.push(`${q}× ${p ? p[0] : 'item ' + id}`); return a; }
+    return a + p[1] * q;
+  }, 0);
+  const items = worth(r.ig);
+  const losses = r.lost + worth(r.il);
+  const value = r.gained + items - losses;
+  const attempts = r.ok + r.fail + r.crit;
+  return {
+    name, attempts, crit: r.crit, nerve: r.nerve, noNerve: r.noNerve, money: r.gained, items, losses, value, unpriced,
+    success: attempts ? r.ok / attempts : null,
+    perNerve: r.nerve ? value / r.nerve : null,
+  };
+}
+
+function sortRows(rows, key, dir) {
+  return [...rows].sort((a, b) => {
+    const x = a[key], y = b[key];
+    if (x == null || y == null) return (x == null) - (y == null);
+    return (typeof x === 'string' ? x.localeCompare(y) : x - y) * dir;
+  });
+}
+
+// Which crime does a link on the crimes page lead to? ("page.php?sid=crimes#/searchforcash")
+function crimeFromHref(href) {
+  const m = /#\/([a-z-]+)/i.exec(String(href || ''));
+  if (!m) return null;
+  const slug = m[1].toLowerCase().replace(/-/g, '');
+  return CRIMES.find((c) => c.toLowerCase().replace(/ /g, '') === slug) || null;
+}
+
+// Short one-way fingerprint, used only to notice that a different API key is in use.
+function fingerprint(s) {
+  let h = 5381;
+  for (const ch of String(s)) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return h.toString(36);
+}
+
+function fmtMoney(n) {
+  if (n == null) return '–';
+  const a = Math.abs(n);
+  const [d, s] = a >= 999.95e6 ? [1e9, 'b'] : a >= 999.95e3 ? [1e6, 'm'] : a >= 1e4 ? [1e3, 'k'] : [1, ''];
+  return (n < 0 ? '-$' : '$') + (s ? (a / d).toFixed(d === 1e3 ? 1 : 2) + s : Math.round(a).toLocaleString('en-US'));
+}
+const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+const fmtPercent = (n) => (n == null ? '–' : (n * 100).toFixed(1) + '%');
+// --- module.js ---
+// Crime Value – UI, API access and badges. Uses the helpers from logic.js (same module scope).
+
+MODULE.start = (ctx) => {
+  const STALE_MS = 5 * 60 * 1000;          // look for new log entries at most every 5 minutes
+  const PRICES_MS = 12 * 60 * 60 * 1000;
+  const REQUEST_GAP_MS = 1000;             // max. ~60 of Torn's 100 requests per minute
+  const FEW_NERVE = 100;                   // below this the rate is mostly luck
+  const { esc, store } = ctx;
+  const RANGES = [[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year'], [0, 'Everything']];
+  const COLS = [
+    { k: 'name', t: 'Crime', l: 1 },
+    { k: 'perNerve', t: '$ / nerve' },
+    { k: 'nerve', t: 'Nerve' },
+    { k: 'attempts', t: 'Attempts' },
+    { k: 'success', t: 'Success' },
+    { k: 'crit', t: 'Crit. fails' },
+    { k: 'money', t: 'Money' },
+    { k: 'items', t: 'Items' },
+    { k: 'losses', t: 'Losses' },
+    { k: 'value', t: 'Net value' },
+  ];
+
+  let range = store.get('range', 30);
+  let sortKey = store.get('sortKey', 'perNerve');
+  let sortDir = store.get('sortDir', -1);
+  let state = null;
+  let prices = {};
+  let busy = false;
+  let rerun = false;
+  let lastSync = 0;
+  let lastRequest = 0;
+  const expanded = new Set();
+  const onCrimesPage = () => /sid=crimes/.test(location.search);
+  const sleep = (ms) => new Promise((resolve) => ctx.setTimeout(resolve, ms));
+
+  ctx.addStyle(`
+  #jcv-panel{position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:999999;width:min(960px,97vw);max-height:82vh;
+    display:none;flex-direction:column;background:#1b1b1b;color:#ddd;border:1px solid #444;border-radius:8px;
+    box-shadow:0 8px 30px rgba(0,0,0,.6);font:12px Arial,sans-serif}
+  #jcv-panel.open{display:flex}
+  #jcv-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #333;flex-wrap:wrap}
+  #jcv-head b{font-size:14px;color:#fff;margin-right:auto}
+  #jcv-panel button,#jcv-panel select{background:#333;color:#ddd;border:1px solid #555;border-radius:4px;padding:3px 8px;cursor:pointer}
+  #jcv-sum,#jcv-status{padding:6px 10px;border-bottom:1px solid #333;display:flex;gap:18px;flex-wrap:wrap;color:#aaa}
+  #jcv-sum b{color:#fff}
+  #jcv-status:empty{display:none}
+  #jcv-status.err{color:#e88}
+  #jcv-body{overflow:auto}
+  #jcv-body table{width:100%;border-collapse:collapse}
+  #jcv-body th{position:sticky;top:0;background:#262626;color:#ccc;text-align:right;padding:5px 6px;cursor:pointer;white-space:nowrap;border-bottom:1px solid #444}
+  #jcv-body td{color:#ddd;padding:5px 6px;text-align:right;border-bottom:1px solid #2a2a2a;white-space:nowrap}
+  #jcv-body th.l,#jcv-body td.l{text-align:left}
+  #jcv-body th.sorted{color:#9f9}
+  #jcv-body tr.crime{cursor:pointer}
+  #jcv-body tr.crime:hover td{background:#242c24}
+  #jcv-body tr.action td{background:#161616;color:#aaa}
+  #jcv-body tr.action td.l{padding-left:24px;white-space:normal}
+  #jcv-body tr.action select{padding:0 2px;margin-left:6px;font-size:11px}
+  #jcv-body .rate{color:#9f9;font-weight:bold}
+  #jcv-body .rate.neg{color:#e66}
+  #jcv-body .rate.few{opacity:.55}
+  #jcv-msg{padding:20px;text-align:center;color:#aaa}
+  .jcv-badge{display:inline-block;margin:2px 4px;padding:1px 5px;border-radius:4px;background:#1f2b1f;color:#9f9;
+    border:1px solid #3a5a3a;font:bold 11px Arial,sans-serif;pointer-events:none}
+  `);
+  const panel = ctx.mount(ctx.el(`
+    <div id="jcv-panel">
+      <div id="jcv-head">
+        <b>🕵️ Crime Value</b>
+        <select id="jcv-range" title="Time range">${RANGES.map(([d, t]) => `<option value="${d}">${t}</option>`).join('')}</select>
+        <button id="jcv-reload" title="Load new log entries">⟳</button>
+        <button id="jcv-key">API key…</button>
+        <button id="jcv-close" title="Close">✕</button>
+      </div>
+      <div id="jcv-status"></div>
+      <div id="jcv-sum"></div>
+      <div id="jcv-body"></div>
+    </div>`));
+  const $ = (sel) => panel.querySelector(sel);
+  const isOpen = () => panel.classList.contains('open');
+
+  function open(o) {
+    panel.classList.toggle('open', o);
+    if (!o) return;
+    loadStored();
+    render();
+    refresh(false);
+  }
+  ctx.addLauncher({ label: '🕵️ Crimes', title: 'Crime Value', onClick: () => open(!isOpen()) });
+  $('#jcv-close').onclick = () => open(false);
+  $('#jcv-reload').onclick = () => refresh(true);
+  $('#jcv-key').onclick = () => ctx.openHub();
+  $('#jcv-range').value = String(range);
+  $('#jcv-range').onchange = (ev) => { range = +ev.target.value; store.set('range', range); render(); refresh(true); };
+
+  function status(text, isError) {
+    $('#jcv-status').textContent = text;
+    $('#jcv-status').classList.toggle('err', !!isError);
+  }
+
+  // Uses the stored log totals, or starts over when a different API key (= maybe another player) is set.
+  function loadStored() {
+    const fp = fingerprint(ctx.getApiKey());
+    const s = store.get('state', null);
+    state = s && s.v === 1 && s.fingerprint === fp ? s : emptyState(fp);
+    const p = store.get('prices', null);
+    if (p) prices = p.items;
+  }
+
+  // One API request at a time, spaced out; waits and retries when Torn reports too many requests.
+  async function call(path) {
+    for (let attempt = 0; ; attempt++) {
+      const wait = lastRequest + REQUEST_GAP_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastRequest = Date.now();
+      try { return await ctx.api(path); } catch (e) {
+        if (e.apiCode !== 5 || attempt >= 3 || !ctx.alive) throw e;
+        status('Torn API: too many requests – waiting 20 seconds…');
+        await sleep(20000);
+      }
+    }
+  }
+
+  async function loadPrices() {
+    const p = store.get('prices', null);
+    if (p && Date.now() - p.ts < PRICES_MS) { prices = p.items; return; }
+    const data = await call('torn/?selections=items');
+    prices = {};
+    for (const [id, i] of Object.entries(data.items || {})) prices[id] = [i.name, i.market_value || 0];
+    store.set('prices', { ts: Date.now(), items: prices });
+  }
+
+  async function categoryId() {
+    let id = store.get('category', null);
+    if (id != null) return id;
+    const { logcategories } = await call('v2/torn/logcategories');
+    const cat = (logcategories || []).find((c) => /^crimes?$/i.test(c.title));
+    if (!cat) throw new Error('The Torn API lists no "Crimes" log category.');
+    id = cat.id;
+    store.set('category', id);
+    return id;
+  }
+
+  function explain(e) {
+    if (e.apiCode === 'NO_KEY') return e.message;
+    if (e.apiCode === 16) return 'This API key may not read your log. Save a Full Access key (or a custom key with user → log) in the 🧩 Hub.';
+    if (e.apiCode === 14) return 'Torn\'s daily read limit is reached. Loaded data is kept, loading continues tomorrow.';
+    return e.message;
+  }
+
+  async function refresh(force) {
+    if (busy) { rerun = rerun || force; return; }
+    if (!force && Date.now() - lastSync < STALE_MS) return;
+    busy = true;
+    const key = ctx.getApiKey();
+    const same = () => ctx.alive && ctx.getApiKey() === key;
+    try {
+      loadStored();
+      status('Loading…');
+      await loadPrices();
+      const cat = await categoryId();
+      if (!same()) return;
+      await syncLog(state, rangeStart(range, Date.now() / 1000), {
+        alive: same,
+        async fetchPage(q) {
+          const params = Object.entries(q).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
+          const r = await call(`v2/user/log?cat=${cat}&limit=${PAGE_SIZE}${params}`);
+          return { log: r.log || [], nanostamp: r._metadata && r._metadata.nanostamp };
+        },
+        commit(s) {
+          store.set('state', s);
+          status(`Loading your crime log… back to ${new Date(s.oldest * 1000).toLocaleDateString()}`);
+          render();
+        },
+      });
+      if (!same()) return;
+      status('');
+    } catch (e) {
+      if (ctx.alive) status('⚠ ' + explain(e), true);
+    } finally {
+      busy = false;
+      lastSync = same() ? Date.now() : 0;    // also after errors: no retry storm
+      if (ctx.alive) {
+        render();
+        if (rerun) { rerun = false; refresh(true); }
+      }
+    }
+  }
+
+  const overrides = () => store.get('overrides', {}) || {};
+  const summary = () => (state ? summarize(state, rangeStart(range, Date.now() / 1000), prices, overrides()) : []);
+
+  function render() {
+    if (isOpen()) renderTable();
+    renderBadges();
+  }
+
+  const rateCell = (r) => {
+    const notes = [];
+    if (r.nerve < FEW_NERVE) notes.push(`Only ${fmtInt(r.nerve)} nerve spent – not reliable yet`);
+    if (r.noNerve) notes.push(`${r.noNerve} log entries without nerve information`);
+    if (r.unpriced.length) notes.push('No market price, counted as $0: ' + r.unpriced.join(', '));
+    const cls = `rate${r.perNerve < 0 ? ' neg' : ''}${r.nerve < FEW_NERVE ? ' few' : ''}`;
+    return `<td class="${cls}" title="${esc(notes.join('\n'))}">${fmtMoney(r.perNerve)}${notes.length ? ' *' : ''}</td>`;
+  };
+  const cells = (r) => `${rateCell(r)}<td>${fmtInt(r.nerve)}</td><td>${fmtInt(r.attempts)}</td><td>${fmtPercent(r.success)}</td>
+    <td>${fmtInt(r.crit)}</td><td>${fmtMoney(r.money)}</td><td>${fmtMoney(r.items)}</td><td>${fmtMoney(r.losses)}</td><td>${fmtMoney(r.value)}</td>`;
+
+  function renderTable() {
+    const rows = sortRows(summary(), sortKey, sortDir);
+    const nerve = rows.reduce((a, r) => a + r.nerve, 0);
+    const value = rows.reduce((a, r) => a + r.value, 0);
+    $('#jcv-sum').innerHTML = `
+      <span>All crimes: <b>${fmtMoney(nerve ? value / nerve : null)} / nerve</b></span>
+      <span>Nerve spent: <b>${fmtInt(nerve)}</b></span>
+      <span>Net value: <b>${fmtMoney(value)}</b></span>`;
+    const body = $('#jcv-body');
+    if (!rows.length) {
+      body.innerHTML = `<div id="jcv-msg">${busy ? 'Loading…' : 'No crimes found in this time range.'}</div>`;
+      return;
+    }
+    const picker = (action, crime) => `<select data-action="${esc(action)}" title="Assign to another crime">${
+      [...CRIMES, OTHER].map((c) => `<option${c === crime ? ' selected' : ''}>${c}</option>`).join('')}</select>`;
+    const head = COLS.map((c) => `<th data-k="${c.k}" class="${c.l ? 'l' : ''}${c.k === sortKey ? ' sorted' : ''}">${c.t}${c.k === sortKey ? (sortDir < 0 ? ' ▼' : ' ▲') : ''}</th>`).join('');
+    body.innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => {
+      const isExpanded = expanded.has(r.name);
+      return `<tr class="crime" data-crime="${esc(r.name)}"><td class="l">${isExpanded ? '▾' : '▸'} <b>${esc(r.name)}</b></td>${cells(r)}</tr>${
+        isExpanded ? sortRows(r.actions, sortKey, sortDir).map((a) => `<tr class="action"><td class="l">${esc(a.name)}${picker(a.name, r.name)}</td>${cells(a)}</tr>`).join('') : ''}`;
+    }).join('')}</tbody></table>`;
+    body.querySelectorAll('th').forEach((th) => {
+      th.onclick = () => {
+        const k = th.dataset.k;
+        if (sortKey === k) sortDir = -sortDir; else { sortKey = k; sortDir = k === 'name' ? 1 : -1; }
+        store.set('sortKey', sortKey);
+        store.set('sortDir', sortDir);
+        render();
+      };
+    });
+    body.querySelectorAll('tr.crime').forEach((tr) => {
+      tr.onclick = () => {
+        const c = tr.dataset.crime;
+        if (!expanded.delete(c)) expanded.add(c);
+        render();
+      };
+    });
+    body.querySelectorAll('tr.action select').forEach((sel) => {
+      sel.onchange = () => { store.set('overrides', { ...overrides(), [sel.dataset.action]: sel.value }); render(); };
+    });
+  }
+
+  // Badges on the crime links of Torn's crimes page.
+  let rates = new Map();
+  function renderBadges() {
+    if (!onCrimesPage()) return;
+    rates = new Map(summary().filter((r) => r.perNerve != null).map((r) => [r.name, r]));
+    placeBadges();
+  }
+  function placeBadges() {
+    document.querySelectorAll('a[href*="#/"]').forEach((a) => {
+      const r = rates.get(crimeFromHref(a.getAttribute('href')));
+      let badge = a.querySelector('.jcv-badge');
+      if (!r) { if (badge) badge.remove(); return; }
+      if (!badge) { badge = ctx.el('<span class="jcv-badge"></span>'); a.appendChild(badge); }
+      const text = `${fmtMoney(r.perNerve)} / nerve`;
+      if (badge.textContent !== text) badge.textContent = text;
+    });
+  }
+  ctx.onCleanup(() => document.querySelectorAll('.jcv-badge').forEach((b) => b.remove()));
+
+  ctx.onApiKeyChange(() => {
+    lastSync = 0;
+    loadStored();
+    render();
+    if (isOpen() || onCrimesPage()) refresh(true);
+  });
+  if (onCrimesPage()) {
+    loadStored();
+    renderBadges();
+    if (ctx.getApiKey()) refresh(false);
+    ctx.setInterval(placeBadges, 1500);    // Torn re-renders the page while you navigate
+  }
+  ctx.setInterval(() => { if (!document.hidden && ctx.getApiKey() && (isOpen() || onCrimesPage())) refresh(false); }, 60 * 1000);
+};
+})(Hub.define({"id":"crime-value","name":"Crime Value","icon":"🕵️","version":"1.0.0","description":"Your real $ value per nerve for every crime, calculated from your own Torn log, plus badges on the crimes page.","defaultEnabled":false,"apiComment":"CrimeValue","apiAccess":"Full","include":[],"docsUrl":"https://github.com/JintheGreat-4k/torn-jin-scripthub/blob/main/docs/modules/crime-value.md"}));
 
 Hub.boot();
 })();

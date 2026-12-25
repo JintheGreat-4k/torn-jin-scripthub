@@ -1,7 +1,7 @@
 {
   "name": "Torn Jin Scripthub",
   "namespace": "https://github.com/JintheGreat-4k/torn-jin-scripthub",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "One userscript, many Torn tools: switch individual modules (Stock ROI, Chain Alarm, ...) on and off from a single hub. Uses the official Torn API only.",
   "author": "JintheGreat-4k",
   "repo": "JintheGreat-4k/torn-jin-scripthub",
